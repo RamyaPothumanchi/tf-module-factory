@@ -46,11 +46,13 @@ def scan_node(state: FactoryState) -> FactoryState:
 
 def refactor_node(state: FactoryState) -> FactoryState:
     ws = Path(state["workspace"])
-    target_files = {f: (ws / f).read_text(encoding="utf-8") for f in ["main.tf", "variables.tf", "outputs.tf"] if (ws / f).exists()}
-
+    target_files = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted(ws.glob("*.tf"))
+    }
     client = _get_gemini_client()
     prompt = f"""
-You are a Principal Terraform Engineer. Refactor the following Terraform module files to enforce corporate security policies.
+You are a Principal Terraform Engineer. Refactor the following Terraform module files to enforce corporate security policies and organize them into a standard reusable module layout.
 
 Active Policies: {json.dumps(state['policies'])}
 Violating resources detected by python-hcl2: {json.dumps(state['violations'], indent=2)}
@@ -58,9 +60,23 @@ Violating resources detected by python-hcl2: {json.dumps(state['violations'], in
 Instructions:
 1. Remove all resource blocks listed as violations (and any dependent data/policy blocks exclusively for them).
 2. Refactor all internal references to those deleted resources into clean, strongly-typed input variables in `variables.tf` (e.g., `iam_role_arn`, `vpc_security_group_ids`, `subnet_ids`, `db_subnet_group_name`).
-3. Update `outputs.tf` to remove any broken references to deleted resources.
-4. Keep all remaining module functionality intact and valid HCL2.
-5. Produce `tfvars_example` and `migration_notes`.
+3. Ensure the root module cleanly organizes its code across standard files:
+   - `data.tf` (all `data` blocks, if any)
+   - `locals.tf` (all `locals` blocks, if any)
+   - `main.tf` (all `resource` blocks)
+   - `variables.tf` (all `variable` blocks)
+   - `outputs.tf` (all `output` blocks, with broken references removed)
+   - `versions.tf` (keep `terraform` and `required_providers` blocks if present)
+4. Also generate a complete, ready-to-copy consumer example inside `examples/simple/` that calls `source = "../.."`:
+   - `examples/simple/versions.tf` (Terraform `required_version` and `required_providers` for `aws` matching the root module)
+   - `examples/simple/provider.tf` (`provider "aws"` block configured with `region = var.aws_region`)
+   - `examples/simple/main.tf` (calls the root module with realistic defaults and placeholder values for the newly parameterized variables)
+   - `examples/simple/variables.tf` (include `aws_region` with a sensible default such as `"us-east-1"`, plus any example inputs)
+   - `examples/simple/outputs.tf`
+   - `examples/simple/terraform.tfvars.example`
+5. For every entry in `files`, use the relative path as `filename` (e.g., `main.tf`, `data.tf`, `locals.tf`, `examples/simple/main.tf`).
+6. Keep all remaining module functionality intact and valid HCL2.
+7. Produce root `tfvars_example` and `migration_notes`.
 
 Files to refactor:
 {json.dumps(target_files)}
@@ -80,10 +96,15 @@ Files to refactor:
 
     written_files = []
     for item in payload.files:
-        if item.filename.endswith(".tf"):
-            (ws / item.filename).write_text(item.content, encoding="utf-8")
-            written_files.append(item.filename)
-
+        # Allow .tf and terraform.tfvars.example paths safely inside workspace
+        rel_path = Path(item.filename.lstrip("/"))
+        if ".." in rel_path.parts:
+            continue
+        if rel_path.suffix == ".tf" or rel_path.name == "terraform.tfvars.example":
+            dest = ws / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(item.content, encoding="utf-8")
+            written_files.append(str(rel_path))
     return {
         **state,
         "tfvars_example": payload.tfvars_example,

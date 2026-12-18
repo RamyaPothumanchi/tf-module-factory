@@ -9,12 +9,17 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent.graph import build_factory_graph
+from app.tools.github_ops import list_upstream_modules
 
 load_dotenv()
 app = FastAPI(title="Internal Terraform Module Factory")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 graph = build_factory_graph()
+
+@app.get("/api/modules")
+def get_modules():
+    return {"modules": list_upstream_modules()}
 
 @app.get("/")
 def serve_ui():
@@ -71,3 +76,4 @@ async def generate_module(
             shutil.rmtree(workspace, ignore_errors=True)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
