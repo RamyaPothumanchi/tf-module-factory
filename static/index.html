@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Internal Terraform Module Factory</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <main class="max-w-4xl mx-auto px-6 py-10">
+    <header class="mb-8 border-b border-slate-800 pb-4">
+      <h1 class="text-3xl font-bold text-indigo-400">Internal Terraform Module Factory</h1>
+      <p class="text-slate-400 mt-1">Ingest upstream AWS modules, strip restricted resources via Gemini + LangGraph, validate in sandbox, and open a GitHub PR.</p>
+    </header>
+
+    <form id="factory-form" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-sm font-medium text-slate-300 mb-1">Upstream Module (`terraform-aws-modules`)</label>
+          <select id="module_name" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100">
+            <option value="s3-bucket">s3-bucket</option>
+            <option value="rds">rds</option>
+            <option value="eks">eks</option>
+            <option value="ec2-instance">ec2-instance</option>
+            <option value="alb">alb</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-300 mb-1">Target GitHub Repo Name</label>
+          <input id="target_repo" type="text" required placeholder="tf-internal-s3-bucket"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
+        </div>
+      </div>
+
+      <div>
+        <span class="block text-sm font-medium text-slate-300 mb-2">Policy Refactoring Rules</span>
+        <div class="flex flex-wrap gap-6 text-sm">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input id="strip_iam" type="checkbox" checked class="accent-indigo-500 w-4 h-4" />
+            Strip IAM Resources
+          </label>
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input id="strip_sg" type="checkbox" checked class="accent-indigo-500 w-4 h-4" />
+            Strip Security Groups
+          </label>
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input id="strip_vpc" type="checkbox" checked class="accent-indigo-500 w-4 h-4" />
+            Strip VPC / Subnets
+          </label>
+        </div>
+      </div>
+
+      <button id="submit-btn" type="submit"
+        class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-5 py-2.5 rounded-lg transition">
+        Generate & Open Pull Request
+      </button>
+    </form>
+
+    <section class="mt-8 bg-slate-900 border border-slate-800 rounded-xl p-6">
+      <h2 class="text-lg font-semibold mb-3 text-slate-200">Pipeline Progress</h2>
+      <ul id="log-list" class="space-y-2 text-sm font-mono text-slate-300"></ul>
+      <div id="pr-box" class="hidden mt-5 p-4 bg-emerald-950/60 border border-emerald-700 rounded-lg">
+        <span class="text-emerald-300 font-semibold">Pull Request Created: </span>
+        <a id="pr-link" href="#" target="_blank" class="underline text-emerald-200 break-all"></a>
+      </div>
+    </section>
+
+    <section id="tfvars-section" class="hidden mt-6 bg-slate-900 border border-slate-800 rounded-xl p-6">
+      <h2 class="text-lg font-semibold mb-3 text-slate-200">Generated <code>terraform.tfvars.example</code></h2>
+      <pre id="tfvars-preview" class="bg-slate-950 border border-slate-800 rounded-lg p-4 text-xs text-indigo-200 overflow-x-auto"></pre>
+    </section>
+  </main>
+
+  <script>
+    const form = document.getElementById('factory-form');
+    const logList = document.getElementById('log-list');
+    const submitBtn = document.getElementById('submit-btn');
+    const prBox = document.getElementById('pr-box');
+    const prLink = document.getElementById('pr-link');
+    const tfvarsSection = document.getElementById('tfvars-section');
+    const tfvarsPreview = document.getElementById('tfvars-preview');
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      logList.innerHTML = '';
+      prBox.classList.add('hidden');
+      tfvarsSection.classList.add('hidden');
+      submitBtn.disabled = true;
+
+      const params = new URLSearchParams({
+        module_name: document.getElementById('module_name').value,
+        target_repo: document.getElementById('target_repo').value,
+        strip_iam: document.getElementById('strip_iam').checked,
+        strip_sg: document.getElementById('strip_sg').checked,
+        strip_vpc: document.getElementById('strip_vpc').checked,
+      });
+
+      const es = new EventSource(`/api/generate?${params.toString()}`);
+      es.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        const li = document.createElement('li');
+        const color = data.step === 'error' ? 'text-rose-400' : data.step === 'done' ? 'text-emerald-400' : 'text-slate-300';
+        li.className = color;
+        li.textContent = `[${data.step.toUpperCase()}] ${data.message}`;
+        logList.appendChild(li);
+
+        if (data.tfvars_example) {
+          tfvarsPreview.textContent = data.tfvars_example;
+          tfvarsSection.classList.remove('hidden');
+        }
+        if (data.pr_url) {
+          prLink.href = data.pr_url;
+          prLink.textContent = data.pr_url;
+          prBox.classList.remove('hidden');
+        }
+        if (data.step === 'done' || data.step === 'error') {
+          es.close();
+          submitBtn.disabled = false;
+        }
+      };
+      es.onerror = () => {
+        es.close();
+        submitBtn.disabled = false;
+      };
+    });
+  </script>
+</body>
+</html>
